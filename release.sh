@@ -13,8 +13,10 @@
 # appcast needs the Sparkle EdDSA private key in the login keychain — see
 # `bin/generate_keys` in the resolved Sparkle package.
 #
-# Usage: ./release.sh          # build, sign, dmg, notarize, staple, appcast
-#        ./release.sh --no-notarize   # stop after building the signed dmg
+# Usage: ./release.sh                      # build, sign, dmg, notarize, staple, appcast
+#        ./release.sh --no-notarize        # stop after building the signed dmg
+#        ./release.sh --local [--repo o/n] # own Sparkle channel: Apple Development
+#                                           # signing, no notarization, still zip+appcast
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -29,11 +31,37 @@ EXT_ENT="$ROOT/Extension/ViaductExtension.entitlements"
 APP_ENT="$ROOT/Viaduct.entitlements"
 KEYCHAIN_PROFILE="viaduct-notary"
 NOTARIZE=1
-[ "${1:-}" = "--no-notarize" ] && NOTARIZE=0
+LOCAL=0
+# GitHub repo that hosts the Sparkle feed. Override per run with --repo, or
+# persist it in update-channel.env (written by scripts/setup-update-channel.sh).
+RELEASE_REPO="Wodiom/Viaduct-app"
+SPARKLE_KEY_ACCOUNT=""
+SPARKLE_ED_KEY_FILE=""
+[ -f "$(cd "$(dirname "$0")" && pwd)/update-channel.env" ] && . "$(cd "$(dirname "$0")" && pwd)/update-channel.env"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-notarize) NOTARIZE=0; shift ;;
+    --local)       LOCAL=1; NOTARIZE=0; shift ;;
+    --repo)        RELEASE_REPO="${2:?--repo needs owner/name}"; shift 2 ;;
+    *)             echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
 
 # Developer ID Application identity — the one distributable outside the App Store.
-SIGN_ID="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | grep -oE '[A-F0-9]{40}')"
-[ -n "$SIGN_ID" ] || { echo "FAILED: no Developer ID Application identity found"; exit 1; }
+# --local signs with Apple Development instead: the Sparkle channel still works
+# because Sparkle accepts a valid EdDSA signature even when the code-signing
+# identity differs (SUUpdateValidator: "Either DSA must be valid, or Apple Code
+# Signing must be valid"). No notarization, so the DMG is for this Mac only.
+if [ "$LOCAL" = 1 ]; then
+  SIGN_ID="$(security find-identity -v -p codesigning | grep 'Apple Development' | head -1 | grep -oE '[A-F0-9]{40}')"
+  [ -n "$SIGN_ID" ] || { echo "FAILED: no Apple Development identity found"; exit 1; }
+  TS="--timestamp=none"
+else
+  SIGN_ID="$(security find-identity -v -p codesigning | grep 'Developer ID Application' | head -1 | grep -oE '[A-F0-9]{40}')"
+  [ -n "$SIGN_ID" ] || { echo "FAILED: no Developer ID Application identity found (use --local for an Apple Development build)"; exit 1; }
+  TS="--timestamp"
+fi
 echo "==> Signing identity: $SIGN_ID"
 
 # Regenerate the Xcode project from project.yml. The pbxproj is generated, not
@@ -95,13 +123,13 @@ if [ -d "$SPARKLE" ]; then
               "$SPARKLE/Versions/B/Updater.app" \
               "$SPARKLE/Versions/B/Autoupdate"; do
     [ -e "$item" ] || continue   # XPC services only ship in the sandboxed variant
-    codesign --force --sign "$SIGN_ID" --timestamp --options runtime "$item"
+    codesign --force --sign "$SIGN_ID" "$TS" --options runtime "$item"
   done
-  codesign --force --sign "$SIGN_ID" --timestamp --options runtime "$SPARKLE"
+  codesign --force --sign "$SIGN_ID" "$TS" --options runtime "$SPARKLE"
 fi
-codesign --force --sign "$SIGN_ID" --timestamp --options runtime \
+codesign --force --sign "$SIGN_ID" "$TS" --options runtime \
   --entitlements "$EXT_ENT" "$APPEX"
-codesign --force --sign "$SIGN_ID" --timestamp --options runtime \
+codesign --force --sign "$SIGN_ID" "$TS" --options runtime \
   --entitlements "$APP_ENT" "$APP"
 
 # Gatekeeper assessment before we even notarize — catches signing mistakes early.
@@ -118,7 +146,7 @@ OUT="$ROOT/Viaduct.dmg"
 # Sparkle zip is cut from it once the app carries its notarization ticket.
 rm -rf "$REL/Viaduct.app"
 
-if [ "$NOTARIZE" = 0 ]; then
+if [ "$NOTARIZE" = 0 ] && [ "$LOCAL" = 0 ]; then
   rm -rf "$WORK"
   echo "==> Done (unnotarized): $OUT"
   echo "    Users WILL hit Gatekeeper warnings. Re-run without --no-notarize to ship."
@@ -126,18 +154,22 @@ if [ "$NOTARIZE" = 0 ]; then
   exit 0
 fi
 
-# Notarize the DMG itself (staple works on the .dmg; users mount and drag).
-echo "==> Notarizing (submits to Apple, waits for result — can take a few min)"
-xcrun notarytool submit "$OUT" --keychain-profile "$KEYCHAIN_PROFILE" --wait
+if [ "$NOTARIZE" = 1 ]; then
+  # Notarize the DMG itself (staple works on the .dmg; users mount and drag).
+  echo "==> Notarizing (submits to Apple, waits for result — can take a few min)"
+  xcrun notarytool submit "$OUT" --keychain-profile "$KEYCHAIN_PROFILE" --wait
 
-echo "==> Stapling ticket"
-xcrun stapler staple "$OUT"
-xcrun stapler validate "$OUT"
-# The notarization ticket covers every code item in the submission, so the app
-# inside the DMG can be stapled directly from here. Sparkle installs the .app
-# out of a zip with no DMG involved, so it needs its own stapled ticket to
-# launch on a Mac that happens to be offline.
-xcrun stapler staple "$APP"
+  echo "==> Stapling ticket"
+  xcrun stapler staple "$OUT"
+  xcrun stapler validate "$OUT"
+  # The notarization ticket covers every code item in the submission, so the app
+  # inside the DMG can be stapled directly from here. Sparkle installs the .app
+  # out of a zip with no DMG involved, so it needs its own stapled ticket to
+  # launch on a Mac that happens to be offline.
+  xcrun stapler staple "$APP"
+else
+  echo "==> Skipping notarization (--local): Gatekeeper will warn on other Macs"
+fi
 
 # --- Sparkle update channel: zip of the stapled app + a signed appcast ---
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
@@ -168,8 +200,19 @@ fi
 [ -x "$GEN" ] || { echo "FAILED: generate_appcast not found at $GEN"; exit 1; }
 
 echo "==> Generating signed appcast"
+PREFIX="https://github.com/$RELEASE_REPO/releases/download/v$VERSION/"
+ED_KEY_ARGS=()
+if [ -n "$SPARKLE_ED_KEY_FILE" ]; then
+  ED_KEY_ARGS=(--ed-key-file "$SPARKLE_ED_KEY_FILE")
+else
+  # Sparkle stores its EdDSA key as a generic password under service
+  # https://sparkle-project.org. Older releases used the user name as the
+  # account; generate_appcast defaults to "ed25519", so pass the real one.
+  ACCT="${SPARKLE_KEY_ACCOUNT:-$(security find-generic-password -s https://sparkle-project.org 2>/dev/null | sed -n 's/.*"acct"<blob>="\(.*\)"/\1/p' | head -1)}"
+  ED_KEY_ARGS=(--account "${ACCT:-ed25519}")
+fi
 "$GEN" "$DIST" -o "$DIST/appcast.xml" \
-  --download-url-prefix "https://github.com/magicelk235/viaduct-app/releases/download/v$VERSION/"
+  --download-url-prefix "$PREFIX" "${ED_KEY_ARGS[@]}"
 
 echo "==> Done: $OUT (signed + notarized + stapled — ships clean on any Mac)"
 echo

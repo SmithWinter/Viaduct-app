@@ -26,3 +26,5 @@ AGENTS.md
 .claude/
 docs/superpowers/
 omp-session-*.html
+# Codegraph index (local tooling artifact)
+.codegraph/

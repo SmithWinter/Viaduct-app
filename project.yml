@@ -6,7 +6,7 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "2.0.0"
+    MARKETING_VERSION: "2.0.0.1"
     # Sparkle compares CFBundleVersion, so it has to move every release.
     # Keeping it equal to the marketing version means one number to bump.
     CURRENT_PROJECT_VERSION: "$(MARKETING_VERSION)"
@@ -62,8 +62,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Sparkle: appcast.xml rides along with every GitHub release, so
         # /releases/latest/download always resolves to the current feed.
-        SUFeedURL: "https://github.com/magicelk235/viaduct-app/releases/latest/download/appcast.xml"
-        SUPublicEDKey: "apcUCBF2JH7SFuH8ohkVJGa+zu9Yzu21IAYbvwI1vbM="
+        SUFeedURL: "https://github.com/SmithWinter/Viaduct-app/releases/latest/download/appcast.xml"
+        SUPublicEDKey: "8kUV4aTGwsa0DCKCuD95fQZCoFPTqA2C504Lb1B5n28="
         # Install in the background once the user allows checks. Sparkle still
         # asks permission once on first launch before it phones home.
         SUAutomaticallyUpdate: true
